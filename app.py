@@ -1,123 +1,120 @@
+import json
+import hashlib
+import hmac
+import os
+import secrets
+import httpx
+import pandas as pd
+import plotly.io as pio
 import streamlit as st
-from data_loader import load_data
-from analysis_engine import data_profile, generate_basic_insights
-from visualization import (
-    create_histogram,
-    create_bar_chart,
-    create_line_chart,
-    create_scatter_plot,
-    create_correlation_heatmap
-)
-from ai_agent import run_llm_query
-from report_generator import create_report
+from dotenv import load_dotenv
 
-st.set_page_config(page_title="AI Data Analyst System", layout="wide")
-
-st.title("AI Data Analyst System")
-st.write("Upload your dataset and explore insights using AI.")
-
-uploaded_file = st.file_uploader("Upload CSV or Excel file", type=["csv", "xlsx"])
-
-if uploaded_file is not None:
-
-    df = load_data(uploaded_file)
-
-    st.success("Dataset Loaded Successfully")
-
-    # Dataset preview
-    st.markdown("### Dataset Preview")
-    st.dataframe(df.head())
-
-    # Data profile
-    profile = data_profile(df)
-
-    st.markdown("### Data Profile")
-
-    st.write("Rows:", profile["rows"])
-    st.write("Columns:", profile["columns"])
-    st.write("Column Names:", profile["column_names"])
-    st.write("Missing Values:", profile["missing_values"])
-    st.write("Data Types:", profile["data_types"])
-
-    # AI insights
-    st.markdown("### AI Insights")
-
-    insights = generate_basic_insights(df)
-
-    for insight in insights:
-        st.write("-", insight)
-
-    # Visualization
-    st.markdown("### Visualization")
-
-    chart_type = st.selectbox(
-        "Select Chart Type",
-        ["Histogram", "Bar Chart", "Line Chart", "Scatter Plot", "Correlation Heatmap"]
-    )
-
-    if chart_type in ["Histogram", "Bar Chart", "Line Chart"]:
-
-        column = st.selectbox("Select column", df.columns)
-
-        if chart_type == "Histogram":
-            fig = create_histogram(df, column)
-
-        elif chart_type == "Bar Chart":
-            fig = create_bar_chart(df, column)
-
-        elif chart_type == "Line Chart":
-            fig = create_line_chart(df, column)
-
-        st.plotly_chart(fig)
-
-    elif chart_type == "Scatter Plot":
-
-        col1 = st.selectbox("X Axis", df.columns)
-        col2 = st.selectbox("Y Axis", df.columns)
-
-        fig = create_scatter_plot(df, col1, col2)
-
-        st.plotly_chart(fig)
-
-    elif chart_type == "Correlation Heatmap":
-
-        fig = create_correlation_heatmap(df)
-
-        st.plotly_chart(fig)
-
-    # AI Query Section
-    st.markdown("### Ask AI Analyst")
-
-    user_query = st.text_input("Ask a question about your data")
-
-    if user_query:
-
-        ai_response = run_llm_query(df, user_query)
-
-        if "Explanation:" in ai_response:
-            result, explanation = ai_response.split("Explanation:", 1)
+load_dotenv()
+st.set_page_config(page_title='AI Data Analyst System', layout='wide')
+st.title('AI Data Analyst System')
+password = os.getenv('DEMO_PASSWORD', '')
+if password and not st.session_state.get('authenticated'):
+    supplied = st.text_input('Demo password', type='password')
+    if st.button('Sign in'):
+        if hmac.compare_digest(supplied, password):
+            st.session_state.authenticated = True
+            st.rerun()
         else:
-            result = ai_response
-            explanation = "No explanation generated."
+            st.error('Incorrect password.')
+    st.stop()
 
-        st.markdown("### Analysis Result")
-        st.write(result)
+st.session_state.setdefault('session_id', secrets.token_hex(32))
+API_URL = os.getenv('API_URL', 'http://127.0.0.1:8000').rstrip('/')
 
-        st.markdown("### AI Explanation")
-        st.info(explanation)
+def api(method, path, **kwargs):
+    headers = {'Authorization': 'Bearer ' + os.getenv('API_KEY', ''),
+               'X-Session-ID': st.session_state.session_id}
+    try:
+        response = httpx.request(method, API_URL + path, headers=headers, timeout=100, trust_env=False, **kwargs)
+        response.raise_for_status()
+        return response
+    except httpx.HTTPStatusError as exc:
+        try:
+            message = exc.response.json().get('detail', 'Request failed.')
+        except ValueError:
+            message = 'Request failed.'
+        if exc.response.status_code == 404:
+            st.session_state.pop('digest', None)
+            message = 'Dataset expired. Interact again to reload your selected file.'
+        st.error(str(message))
+        return None
+    except httpx.RequestError:
+        st.error('Backend unavailable. Start FastAPI and check API_URL.')
+        return None
 
-    # PDF Report
-    st.markdown("### Download Report")
-
-    if st.button("Generate PDF Report"):
-
-        report_file = create_report(insights)
-
-        with open(report_file, "rb") as f:
-
-            st.download_button(
-                label="Download Report",
-                data=f,
-                file_name="analysis_report.pdf",
-                mime="application/pdf"
-            )
+st.write('Upload a dataset, explore charts, and ask questions.')
+st.caption('AI queries send column metadata and computed results to the configured OpenAI model. Use non-sensitive demo data.')
+st.session_state.setdefault('upload_version', 0)
+file = st.file_uploader('Upload CSV or Excel file', type=['csv', 'xlsx'], key=f"upload_{st.session_state.upload_version}")
+if file is None and st.session_state.get('dataset_id'):
+    api('DELETE', '/datasets/' + st.session_state.dataset_id)
+    for key in ['dataset_id', 'summary', 'answer', 'pdf', 'digest', 'figure']:
+        st.session_state.pop(key, None)
+if file:
+    digest = hashlib.sha256(file.getvalue()).hexdigest()
+    if st.session_state.get('digest') != digest:
+        if st.session_state.get('dataset_id'):
+            api('DELETE', '/datasets/' + st.session_state.dataset_id)
+        for key in ['dataset_id', 'summary', 'answer', 'pdf', 'digest', 'figure']:
+            st.session_state.pop(key, None)
+        response = api('POST', '/datasets', params={'filename': file.name}, content=file.getvalue(),
+                       )
+        if response is None:
+            st.stop()
+        data = response.json()
+        st.session_state.update(dataset_id=data['dataset_id'], summary=data, digest=digest)
+    base = '/datasets/' + st.session_state.dataset_id
+    data = st.session_state.summary
+    st.subheader('Dataset Preview')
+    st.dataframe(pd.DataFrame(data['preview']))
+    st.subheader('Data Profile')
+    profile = data['profile']
+    st.write(f"Rows: {profile['rows']} | Columns: {profile['columns']}")
+    st.dataframe(pd.DataFrame({'Column': profile['column_names'],
+                              'Data type': [profile['data_types'][c] for c in profile['column_names']],
+                              'Missing values': [profile['missing_values'][c] for c in profile['column_names']]}))
+    st.subheader('Dataset Summary')
+    for insight in data['insights']:
+        st.write('- ' + insight)
+    st.subheader('Visualization')
+    kind = st.selectbox('Select Chart Type', ['Histogram', 'Bar Chart', 'Line Chart', 'Scatter Plot', 'Correlation Heatmap'])
+    x = y = None
+    if kind != 'Correlation Heatmap':
+        x = st.selectbox('Select column / X Axis', profile['column_names'])
+    if kind == 'Scatter Plot':
+        y = st.selectbox('Y Axis', profile['column_names'])
+    if st.button('Generate Chart'):
+        response = api('POST', base + '/charts', json={'kind': kind, 'x': x, 'y': y})
+        if response is not None:
+            figure = response.json()
+            st.session_state.figure = figure
+    if st.session_state.get('figure'):
+        st.plotly_chart(pio.from_json(json.dumps(st.session_state.figure['figure'])))
+        st.caption(st.session_state.figure['note'])
+    st.subheader('Ask AI Analyst')
+    question = st.text_input('Ask a question about your data', max_chars=2000)
+    if st.button('Run Analysis', disabled=not question.strip()):
+        with st.spinner('Analysing...'):
+            response = api('POST', base + '/query', json={'question': question})
+        st.session_state.pop('answer', None)
+        if response is not None:
+            st.session_state.answer = response.json()['answer']
+    if 'answer' in st.session_state:
+        st.write(st.session_state.answer)
+    if st.button('Generate PDF Report'):
+        response = api('GET', base + '/report')
+        if response is not None:
+            st.session_state.pdf = response.content
+    if 'pdf' in st.session_state:
+        st.download_button('Download Report', st.session_state.pdf, 'analysis_report.pdf', 'application/pdf')
+    if st.button('Clear dataset'):
+        api('DELETE', base)
+        for key in ['dataset_id', 'summary', 'answer', 'pdf', 'digest', 'figure']:
+            st.session_state.pop(key, None)
+        st.session_state.upload_version += 1
+        st.rerun()

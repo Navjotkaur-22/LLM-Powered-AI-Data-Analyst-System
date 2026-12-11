@@ -1,5 +1,11 @@
+.env
+.venv/
 venv/
 __pycache__/
+.pytest_cache/
 *.pyc
-analysis_report.pdf
-.env
+*.db
+*.pdf
+runtime/
+.env.*
+!.env.example

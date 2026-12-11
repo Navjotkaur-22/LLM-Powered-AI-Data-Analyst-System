@@ -7,18 +7,19 @@ def create_histogram(df, column):
 
 
 def create_bar_chart(df, column):
-    value_counts = df[column].value_counts().reset_index()
-    value_counts.columns = [column, "count"]
+    value_counts = df[column].value_counts().head(100).rename_axis("value").reset_index(name="frequency")
+    value_counts.columns = ["value", "frequency"]
 
-    fig = px.bar(value_counts, x=column, y="count")
+    fig = px.bar(value_counts, x="value", y="frequency")
     return fig
 
 
 def create_line_chart(df, column):
-    value_counts = df[column].value_counts().reset_index()
-    value_counts.columns = [column, "count"]
+    value_counts = df[column].value_counts().head(100).rename_axis("value").reset_index(name="frequency")
+    value_counts.columns = ["value", "frequency"]
 
-    fig = px.line(value_counts, x=column, y="count")
+    value_counts = value_counts.sort_values("value")
+    fig = px.line(value_counts, x="value", y="frequency", title="Value frequency (not a time-series trend)")
     return fig
 
 
@@ -31,6 +32,8 @@ def create_correlation_heatmap(df):
 
     numeric_df = df.select_dtypes(include=["number"])
 
+    if numeric_df.shape[1] < 2:
+        raise ValueError("Correlation requires at least two numeric columns")
     corr = numeric_df.corr()
 
     fig = ff.create_annotated_heatmap(

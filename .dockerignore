@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.venv
+venv
+.git
+__pycache__
+.pytest_cache
+runtime
+*.db
+*.zip

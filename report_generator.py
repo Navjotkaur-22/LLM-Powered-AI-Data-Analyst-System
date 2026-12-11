@@ -1,19 +1,19 @@
+from io import BytesIO
+from xml.sax.saxutils import escape
+from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 
-def create_report(insights, filename="analysis_report.pdf"):
-
-    c = canvas.Canvas(filename, pagesize=letter)
-
-    y = 750
-    c.setFont("Helvetica", 12)
-
-    c.drawString(50, 800, "AI Data Analysis Report")
-
+def create_report(insights, filename=None):
+    output = BytesIO()
+    styles = getSampleStyleSheet()
+    story = [Paragraph('AI Data Analysis Report', styles['Title']), Spacer(1, 12)]
     for insight in insights:
-        c.drawString(50, y, f"- {insight}")
-        y -= 20
-
-    c.save()
-
-    return filename
+        story.extend([Paragraph(escape(str(insight)), styles['BodyText']), Spacer(1, 8)])
+    SimpleDocTemplate(output, pagesize=letter).build(story)
+    content = output.getvalue()
+    if filename is not None:
+        with open(filename, 'wb') as file:
+            file.write(content)
+        return filename
+    return content

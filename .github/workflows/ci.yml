@@ -1,0 +1,20 @@
+name: Tests and container smoke check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y libseccomp2
+      - run: pip install -r requirements.txt
+      - run: pip check && python -m pytest -q
+      - run: docker build -t analyst:test .
+      - name: Exercise sandbox inside Docker default security profile
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 1g --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001 analyst:test python -c 'import pandas as pd; from execution import execute_analysis; assert execute_analysis(pd.DataFrame({"x":[1,2]}), "result = df.sum()") == "x    3"'

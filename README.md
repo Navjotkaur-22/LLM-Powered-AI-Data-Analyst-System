@@ -1,121 +1,114 @@
 # LLM-Powered AI Data Analyst System
 
-An AI-powered data analysis application that allows users to upload datasets, ask questions in natural language, automatically generate insights, create visualizations, and download analysis reports.
+A Python portfolio application with a Streamlit interface, FastAPI backend, pandas analytics, Plotly charts, PDF reports, and a LangGraph workflow that generates, validates, executes and explains analysis.
 
-The system integrates **Large Language Models (LLMs)** to convert user questions into Python data analysis code, execute the analysis, and return results with clear business explanations.
+**Status: locally tested integration checkpoint; not cloud deployed.** Docker configuration and CI workflow are supplied but have not been executed in the authoring environment. Live OpenAI answers, container compatibility and AWS deployment must be verified before making production claims.
 
----
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User] --> S[Streamlit]
+    S -->|Authenticated API requests| A[FastAPI]
+    A --> D[Session-owned datasets]
+    A --> C[Profiling, charts and PDF]
+    A --> G[LangGraph orchestration]
+    G --> L[OpenAI]
+    G --> W[Restricted Linux worker]
+    W -->|Bounded result| G
+```
+
+Streamlit no longer imports or executes the analytics agent. API credentials stay server-side. Datasets are in memory, scoped to a random session token, with a 30-minute absolute expiry, 20-dataset cap and 64 MB aggregate dataframe-memory budget. Restarting the backend clears datasets. Run **one API worker**; this implementation does not share session state across replicas.
 
 ## Features
 
-• Upload CSV or Excel datasets  
-• Automatic data profiling (rows, columns, missing values, data types)  
-• AI-generated dataset insights  
-• Interactive visualizations (Histogram, Bar Chart, Line Chart, Scatter Plot, Correlation Heatmap)  
-• Natural language data queries powered by LLMs  
-• Automatic Python (Pandas) code generation for analysis  
-• AI-generated business explanations for results  
-• Safe query handling (blocks machine learning model training requests)  
-• Downloadable PDF analysis reports  
+- CSV/XLSX upload, schema preview, missing-value counts and deterministic summary.
+- Histogram, category frequency bar chart, value frequency line chart, scatter plot and numeric correlation heatmap.
+- Natural-language questions through the existing LangGraph workflow; two model calls per successful question, one for code and one for explanation.
+- Restricted pandas code in a separate Linux process; strict AST allowlist plus mandatory default-deny seccomp syscall filter.
+- PDF summaries generated in memory with wrapping and pagination.
+- Explicit query submission; chart/report interactions do not repeat a paid query.
+- API authentication, session ownership checks, dataset deletion/expiry, query concurrency/rate limits, request IDs and metadata-only audit events.
 
----
+Frequency charts show at most 100 categories; scatter uses the first 5,000 rows. A line chart shows sorted value frequencies, not a sales-over-time analysis. Reports currently contain dataset summaries, not charts or conversational answers.
 
-## Live Application
+## Windows: local Docker setup
 
-You can try the deployed app here:
+Use Linux containers in [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). Extract this project into a new directory and open that directory in VS Code. Keep your previous project intact.
 
-[![Launch App](https://img.shields.io/badge/Streamlit-Live%20Demo-red?logo=streamlit)](https://ai-data-analyst-system-tylybdsucektppblzeh4ft.streamlit.app/)
+In the VS Code PowerShell terminal, from the directory containing `compose.yaml`:
 
----
+```powershell
+docker --version
+docker compose version
+Copy-Item .env.example .env
+py -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
-## Tech Stack
+Open `.env` locally. Put the generated value into `API_KEY`, choose a `DEMO_PASSWORD`, and put your OpenAI key into `OPENAI_API_KEY` when ready to verify live questions. Never paste secrets into chat or commit `.env`.
 
-Python  
-Streamlit  
-Pandas  
-Plotly  
-ReportLab  
-LangChain  
-OpenAI API  
+```powershell
+docker compose up --build -d
+docker compose ps
+docker compose logs --tail=50 api
+```
 
----
+Open http://localhost:8501 and sign in using your demo password. Upload `demo_dataset.csv`. Verify all charts, PDF download and one known-answer question. Without an OpenAI key, uploads/charts/reports work and AI queries return a configuration message.
 
-## How the System Works
+Stop the application:
 
-User uploads dataset  
-↓  
-User asks question in natural language  
-↓  
-LLM converts question → pandas analysis code  
-↓  
-Python executes analysis  
-↓  
-Result generated  
-↓  
-LLM explains the result in business language  
-↓  
-User receives insights, visualizations, and report  
+```powershell
+docker compose down
+```
 
----
+Compose publishes the frontend to loopback only; the API is not published. Do not change this to a public binding before TLS, cloud access controls and deployment checks are in place. Local dataset and audit state is ephemeral in this Compose setup.
 
-## How to Run
+## Linux development and tests
 
-### 1. Clone the repository
+Python 3.12 and `libseccomp2` are required for the execution worker.
 
-git clone https://github.com/Navjotkaur-22/AI-Data-Analyst-System
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip check
+.venv/bin/python -m pytest -q
+cp .env.example .env
+# Configure API_KEY and optional OpenAI credentials locally.
+.venv/bin/python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+# In a second terminal:
+.venv/bin/python -m streamlit run app.py
+```
 
-### 2. Install dependencies
+`requirements.txt` freezes the tested Python 3.12 environment, including test tools. It is not a cross-platform hash-verified lock. Native Windows can run the UI, but query execution deliberately refuses to run without the Linux restriction mechanism.
 
-pip install -r requirements.txt
+## API contract
 
-### 3. Add OpenAI API Key
+All dataset endpoints require `Authorization: Bearer <API_KEY>` and `X-Session-ID: <64 hex characters>`. The session token is a private bearer capability, not a user account. This is a private-demo authentication design, not enterprise IAM.
 
-Create a `.env` file in the project root:
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness only; does not verify LLM or sandbox |
+| POST | `/datasets?filename=data.csv` | Raw file bytes, not multipart; returns ID, profile, preview, insights |
+| GET | `/datasets/{id}` | Dataset profile and preview |
+| DELETE | `/datasets/{id}` | Delete session-owned dataset |
+| POST | `/datasets/{id}/charts` | JSON: `kind`, optional `x` and `y` |
+| POST | `/datasets/{id}/query` | JSON: `question` |
+| GET | `/datasets/{id}/report` | PDF summary bytes |
 
-OPENAI_API_KEY=your_openai_api_key
+Errors include 401 invalid API key, 404 missing/expired/other-session dataset, 413 oversized body, 422 invalid data/request, 429 query limit/busy, 503 missing LLM credentials and 502 provider failure. Policy/execution errors in the existing LangGraph path are currently returned as an explanatory `answer`, not a separate HTTP error.
 
-### 4. Run the application
+## Execution and privacy boundary
 
-streamlit run app.py
+The worker receives dataset JSON and validated code via stdin, with an explicit minimal environment and closed inherited file descriptors. It imports pandas before installing seccomp, then executes generated code with restricted builtins. No file-open, socket, process creation or exec syscalls are allowed during generated execution. If seccomp cannot load, execution fails closed. Limits: 1 GiB virtual address space, 5 CPU seconds, 10-second wall deadline, 32 MB serialized input, 100 displayed result rows and 12,000 result characters. The process is killed on timeout.
 
----
+This is defense in depth, not a claim of complete adversarial sandbox security. Allowlists can reject valid pandas programs; unsupported operations are reported rather than executed unsafely. Kernel/library vulnerabilities, hostile file parsing and internet-scale abuse require further assessment. Upload parsing occurs in the API, with file/row/column limits and an XLSX expansion-size check; it is not in the generated-code sandbox.
 
-## Example Workflow
+Column names/types and bounded computed results go to OpenAI. Computed results can contain row-level data. Use non-sensitive demo datasets. Audit events retain only timestamps/status for seven days (cleanup on writes), not questions, generated code or results. No original `.env` or query-history database is included.
 
-1. Upload a dataset  
-2. View dataset profile and summary statistics  
-3. Generate interactive visualizations  
-4. Ask questions about the dataset in natural language  
-5. Receive AI-generated insights and explanations  
-6. Download a PDF analysis report  
+## Verification and remaining work
 
----
+See `UPGRADE_STATUS.md` for the exact validation record. GitHub Actions is configured to run tests, build the image and exercise the worker under Docker's default security profile. The workflow has not run remotely yet.
 
-## Example Queries
+Remaining gates: run Docker on the target computer; test live model accuracy/cost/failure behavior; integrate private S3 storage for a justified durable-data use case; agree AWS cost controls; deploy with TLS and least-privilege IAM; verify deployment; update the intended GitHub repository; write resume claims only for verified work.
 
-Which region has the highest sales?  
-Show total sales by product category  
-What is the correlation between numeric features?  
-Which customer segment generates the most revenue?  
-
----
-
-## Use Cases
-
-• Business analytics  
-• Sales performance analysis  
-• Customer behavior insights  
-• Marketing data exploration  
-• Financial data analysis  
-
----
-
-## Author
-
-Navjot Kaur  
-Data Scientist | ML & Data Automation Specialist  
-Email:- nkaur4047@gmail.com  
-
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-Connect-blue?logo=linkedin)](https://www.linkedin.com/in/navjot-kaur-b61aab299/)
-
-[![Upwork](https://img.shields.io/badge/Upwork-Hire%20Me-green?logo=upwork)](https://www.upwork.com/freelancers/~01b30aa09d478b524c)
+Author: Navjot Kaur — Certified Data Scientist
